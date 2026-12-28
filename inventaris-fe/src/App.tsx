@@ -1,0 +1,474 @@
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { api } from "./api";
+import type { ChatMessage } from "./api";
+import AuthPage from "./AuthPage";
+import { clearSession, getEmail, getToken, UNAUTHORIZED_EVENT } from "./auth";
+import type { Category, Product, ProductInput } from "./types";
+import "./App.css";
+import "./auth.css";
+
+const emptyForm: ProductInput = {
+  name: "",
+  sku: "",
+  description: "",
+  price: 0,
+  stock: 0,
+  minStock: 5,
+  categoryId: "",
+};
+
+const rupiah = new Intl.NumberFormat("id-ID", {
+  style: "currency",
+  currency: "IDR",
+  maximumFractionDigits: 0,
+});
+
+function toMessage(e: unknown) {
+  return e instanceof Error ? e.message : "Terjadi kesalahan";
+}
+
+function Inventory({
+  email,
+  onLogout,
+}: {
+  email: string | null;
+  onLogout: () => void;
+}) {
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [search, setSearch] = useState("");
+  const [filterCategory, setFilterCategory] = useState("");
+  const [lowOnly, setLowOnly] = useState(false);
+  const [form, setForm] = useState<ProductInput>(emptyForm);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [newCategory, setNewCategory] = useState("");
+  const [error, setError] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatError, setChatError] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+
+  async function loadCategories() {
+    setCategories(await api.getCategories());
+  }
+
+  async function loadProducts() {
+    setProducts(
+      await api.getProducts({
+        search,
+        categoryId: filterCategory,
+        lowStock: lowOnly,
+      }),
+    );
+  }
+
+  useEffect(() => {
+    api
+      .getCategories()
+      .then(setCategories)
+      .catch((e) => setError(toMessage(e)));
+  }, []);
+
+  useEffect(() => {
+    api
+      .getProducts({ search, categoryId: filterCategory, lowStock: lowOnly })
+      .then(setProducts)
+      .catch((e) => setError(toMessage(e)));
+  }, [search, filterCategory, lowOnly]);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      if (editingId) await api.updateProduct(editingId, form);
+      else await api.createProduct(form);
+      setForm(emptyForm);
+      setEditingId(null);
+      await Promise.all([loadProducts(), loadCategories()]);
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  }
+
+  function startEdit(p: Product) {
+    setEditingId(p.id);
+    setForm({
+      name: p.name,
+      sku: p.sku,
+      description: p.description ?? "",
+      price: p.price,
+      stock: p.stock,
+      minStock: p.minStock,
+      categoryId: p.categoryId,
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setForm(emptyForm);
+  }
+
+  async function handleDeleteProduct(p: Product) {
+    if (!confirm(`Hapus produk "${p.name}"?`)) return;
+    setError("");
+    try {
+      await api.deleteProduct(p.id);
+      await Promise.all([loadProducts(), loadCategories()]);
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  }
+
+  async function handleAddCategory(e: FormEvent) {
+    e.preventDefault();
+    if (!newCategory.trim()) return;
+    setError("");
+    try {
+      await api.createCategory(newCategory.trim());
+      setNewCategory("");
+      await loadCategories();
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  }
+
+  async function handleChatSubmit(e: FormEvent) {
+    e.preventDefault();
+    const content = chatInput.trim();
+    if (!content || chatLoading) return;
+
+    const messages = [...chatMessages, { role: "user" as const, content }].slice(
+      -12,
+    );
+    setChatMessages(messages);
+    setChatInput("");
+    setChatError("");
+    setChatLoading(true);
+
+    try {
+      const result = await api.chat(messages);
+      setChatMessages((current) =>
+        [
+          ...current,
+          { role: "assistant" as const, content: result.reply },
+        ].slice(-12),
+      );
+    } catch (err) {
+      setChatError(toMessage(err));
+    } finally {
+      setChatLoading(false);
+    }
+  }
+
+  async function handleDeleteCategory(c: Category) {
+    if (!confirm(`Hapus kategori "${c.name}"?`)) return;
+    setError("");
+    try {
+      await api.deleteCategory(c.id);
+      if (filterCategory === c.id) setFilterCategory("");
+      await loadCategories();
+    } catch (err) {
+      setError(toMessage(err));
+    }
+  }
+
+  return (
+    <div className="container">
+      <div className="topbar">
+        <h1>Inventaris Toko</h1>
+        <div className="row">
+          {email && <span className="muted">{email}</span>}
+          <button className="secondary" onClick={onLogout}>
+            Logout
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="error">
+          {error}
+          <button onClick={() => setError("")}>Ã—</button>
+        </div>
+      )}
+
+      <section className="card">
+        <h2>Kategori Barang</h2>
+        <form className="row" onSubmit={handleAddCategory}>
+          <input
+            placeholder="Masukkan nama kategori"
+            value={newCategory}
+            onChange={(e) => setNewCategory(e.target.value)}
+          />
+          <button type="submit">Tambah</button>
+        </form>
+        <div className="chips">
+          {categories.map((c) => (
+            <span className="chip" key={c.id}>
+              {c.name} ({c._count?.products ?? 0})
+              <button
+                title="Hapus kategori"
+                onClick={() => handleDeleteCategory(c)}
+              >
+                Ã—
+              </button>
+            </span>
+          ))}
+          {categories.length === 0 && <em>Belum ada kategori.</em>}
+        </div>
+      </section>
+
+      <section className="card chat-card">
+        <h2>Asisten AI Inventaris</h2>
+        <p className="muted">
+          Tanyakan stok, harga, produk, kategori, atau cara menggunakan
+          aplikasi. Asisten hanya membaca inventaris dan tidak dapat
+          mengubahnya. Data relevan dikirim ke Gemini untuk menyusun jawaban.
+        </p>
+        <div className="chat-messages" aria-live="polite" aria-label="Percakapan">
+          {chatMessages.length === 0 && (
+            <p className="chat-welcome">
+              Halo! Saya bisa membantu melihat informasi stok, harga, produk,
+              kategori, dan cara menggunakan aplikasi.
+            </p>
+          )}
+          {chatMessages.map((message, index) => (
+            <p
+              className={`chat-message ${message.role}`}
+              key={`${index}-${message.role}`}
+            >
+              <strong>{message.role === "user" ? "Anda" : "Asisten"}:</strong>{" "}
+              {message.content}
+            </p>
+          ))}
+          {chatLoading && (
+            <p className="chat-status" role="status">
+              Asisten sedang menyiapkan jawaban...
+            </p>
+          )}
+        </div>
+        {chatError && <p className="chat-error">{chatError}</p>}
+        <form className="chat-form" onSubmit={handleChatSubmit}>
+          <textarea
+            aria-label="Pesan untuk asisten AI"
+            maxLength={1000}
+            placeholder="Contoh: Berapa stok produk Teh Hijau?"
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            required
+            rows={2}
+          />
+          <button type="submit" disabled={chatLoading || !chatInput.trim()}>
+            Kirim
+          </button>
+        </form>
+      </section>
+
+      <section className="card">
+        <h2>{editingId ? "Ubah Data Produk" : "Tambah Data Produk"}</h2>
+        <form className="grid" onSubmit={handleSubmit}>
+          <label>
+            Nama
+            <input
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
+          </label>
+          <label>
+            SKU
+            <input
+              required
+              value={form.sku}
+              onChange={(e) => setForm({ ...form, sku: e.target.value })}
+            />
+          </label>
+          <label>
+            Kategori
+            <select
+              required
+              value={form.categoryId}
+              onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
+            >
+              <option value="">Pilih kategori</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Harga (Rp)
+            <input
+              type="number"
+              min={0}
+              value={form.price}
+              onChange={(e) =>
+                setForm({ ...form, price: Number(e.target.value) })
+              }
+            />
+          </label>
+          <label>
+            Stok
+            <input
+              type="number"
+              min={0}
+              value={form.stock}
+              onChange={(e) =>
+                setForm({ ...form, stock: Number(e.target.value) })
+              }
+            />
+          </label>
+          <label>
+            Batas stok menipis
+            <input
+              type="number"
+              min={0}
+              value={form.minStock}
+              onChange={(e) =>
+                setForm({ ...form, minStock: Number(e.target.value) })
+              }
+            />
+          </label>
+          <label className="full">
+            Deskripsi
+            <input
+              value={form.description}
+              onChange={(e) =>
+                setForm({ ...form, description: e.target.value })
+              }
+            />
+          </label>
+          <div className="full row">
+            <button type="submit">
+              {editingId ? "Simpan Perubahan" : "Tambah Produk"}
+            </button>
+            {editingId && (
+              <button type="button" className="secondary" onClick={cancelEdit}>
+                Batal
+              </button>
+            )}
+          </div>
+        </form>
+      </section>
+
+      <section className="card">
+        <h2>Data Produk</h2>
+        <div className="row filters">
+          <input
+            placeholder="Cari produk berdasarkan nama..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <select
+            value={filterCategory}
+            onChange={(e) => setFilterCategory(e.target.value)}
+          >
+            <option value="">Semua kategori</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={lowOnly}
+              onChange={(e) => setLowOnly(e.target.checked)}
+            />
+            Tampilkan produk dengan stok menipis
+          </label>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Nama</th>
+              <th>SKU</th>
+              <th>Kategori</th>
+              <th>Harga</th>
+              <th>Stok</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {products.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}</td>
+                <td>{p.sku}</td>
+                <td>{p.category.name}</td>
+                <td>{rupiah.format(p.price)}</td>
+                <td>
+                  {p.stock}
+                  {p.stock <= p.minStock && (
+                    <span className="badge">Menipis</span>
+                  )}
+                </td>
+                <td className="actions">
+                  <button className="secondary" onClick={() => startEdit(p)}>
+                    Edit
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() => handleDeleteProduct(p)}
+                  >
+                    Hapus
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {products.length === 0 && (
+              <tr>
+                <td colSpan={6}>
+                  <em>Tidak ada produk.</em>
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+function App() {
+  const [token, setToken] = useState<string | null>(getToken);
+  const [email, setEmail] = useState<string | null>(getEmail);
+  const [notice, setNotice] = useState("");
+
+  // api.ts mengirim event ini bila server membalas 401 pada request ber-token
+  useEffect(() => {
+    function handleUnauthorized(e: Event) {
+      setToken(null);
+      setEmail(null);
+      setNotice((e as CustomEvent<string>).detail);
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+    return () =>
+      window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+  }, []);
+
+  function handleAuthenticated(newToken: string, newEmail: string) {
+    setToken(newToken);
+    setEmail(newEmail);
+    setNotice("");
+  }
+
+  function handleLogout() {
+    clearSession();
+    setToken(null);
+    setEmail(null);
+    setNotice("");
+  }
+
+  if (!token) {
+    return <AuthPage notice={notice} onAuthenticated={handleAuthenticated} />;
+  }
+  return <Inventory email={email} onLogout={handleLogout} />;
+}
+
+export default App;
+
